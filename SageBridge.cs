@@ -34,8 +34,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Beli & Jolie")]
 [assembly: AssemblyProduct("SageBridge")]
 [assembly: AssemblyCopyright("© 2026 Beli & Jolie")]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.4.3.0")]
+[assembly: AssemblyFileVersion("1.4.3.0")]
 
 namespace SageBridge
 {
@@ -103,9 +103,29 @@ namespace SageBridge
         public string TestArticle = "";     // dernier code article utilisé pour la facture de test
         public bool AutoUpdate = true;      // installe seul les nouvelles versions publiées sur GitHub
         public bool WriteReference = false; // écrire le champ « reference » reçu dans la Référence de la facture (désactivé par défaut)
+        // Codes « site » des marketplaces dont le n° de commande (orderNo) est écrit dans la Référence de la facture
+        // (demande de Boris, 09/12/2026) : PFS, EF, Faire, Ankorstore, MC, Orderchamp. Vide = jamais.
+        public string ReferenceSites = "pfs,efp,faire,aks,mc,oc";
+
+        public bool IsReferenceSite(string site)
+        {
+            if (string.IsNullOrEmpty(site)) return false;
+            foreach (string x in ReferenceSites.Split(',', ';', ' '))
+                if (x.Trim().Length > 0 && string.Equals(x.Trim(), site.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
         public string Repo = Updater.DefaultRepo;
         public string RecapDir = "";        // dossier des PDF de factures, choisi par l'utilisateur (aucun par défaut)
         public string PdfModel = "Format A4 Complet"; // modèle Sage utilisé pour l'aperçu exporté en PDF
+        // Déclaration EMEBI (1.4.2) : valeurs reprises dans chaque ligne du fichier, réglables dans sa fenêtre.
+        public string EmebiTva = "";              // N° TVA du déclarant (FR…)
+        public string EmebiDept = "93";           // département d'expédition
+        public string EmebiOrigine = "CN";        // pays d'origine des marchandises
+        public string EmebiRegFac = "21", EmebiNatFac = "11";   // facture : livraison taxable dans l'État d'arrivée, vente ferme
+        public string EmebiRegAvo = "29", EmebiNatAvo = "21";   // avoir : comme le fichier du comptable de référence
+        public string EmebiTransport = "3";       // mode de transport (3 = route), avec ou sans frais de port
+        public bool EmebiPortDansValeur = true;   // frais de port ajoutés à la valeur (base taxable)
+        public string EmebiDir = "";              // dernier dossier d'enregistrement du fichier
 
         public string RecapRoot { get { return RecapDir; } }
 
@@ -159,9 +179,20 @@ namespace SageBridge
                 else if (k == "article_test") s.TestArticle = v;
                 else if (k == "maj_auto") s.AutoUpdate = v != "0";
                 else if (k == "reference_facture") s.WriteReference = v == "1";
+                else if (k == "reference_sites") s.ReferenceSites = v;
                 else if (k == "recap") s.RecapDir = v;
                 else if (k == "modele_pdf" && v.Length > 0) s.PdfModel = v;
                 else if (k == "depot" && Regex.IsMatch(v, @"^[\w.-]+/[\w.-]+$")) s.Repo = v;
+                else if (k == "emebi_tva") s.EmebiTva = v;
+                else if (k == "emebi_departement") s.EmebiDept = v;
+                else if (k == "emebi_origine") s.EmebiOrigine = v;
+                else if (k == "emebi_regime_facture") s.EmebiRegFac = v;
+                else if (k == "emebi_nature_facture") s.EmebiNatFac = v;
+                else if (k == "emebi_regime_avoir") s.EmebiRegAvo = v;
+                else if (k == "emebi_nature_avoir") s.EmebiNatAvo = v;
+                else if (k == "emebi_transport") s.EmebiTransport = v;
+                else if (k == "emebi_port") s.EmebiPortDansValeur = v != "0";
+                else if (k == "emebi_dossier") s.EmebiDir = v;
             }
             return s;
         }
@@ -175,9 +206,20 @@ namespace SageBridge
                 "article_test=" + TestArticle + "\r\n" +
                 "maj_auto=" + (AutoUpdate ? "1" : "0") + "\r\n" +
                 "reference_facture=" + (WriteReference ? "1" : "0") + "\r\n" +
+                "reference_sites=" + ReferenceSites + "\r\n" +
                 "recap=" + RecapDir + "\r\n" +
                 "modele_pdf=" + PdfModel + "\r\n" +
-                "depot=" + Repo + "\r\n", Encoding.UTF8);
+                "depot=" + Repo + "\r\n" +
+                "emebi_tva=" + EmebiTva + "\r\n" +
+                "emebi_departement=" + EmebiDept + "\r\n" +
+                "emebi_origine=" + EmebiOrigine + "\r\n" +
+                "emebi_regime_facture=" + EmebiRegFac + "\r\n" +
+                "emebi_nature_facture=" + EmebiNatFac + "\r\n" +
+                "emebi_regime_avoir=" + EmebiRegAvo + "\r\n" +
+                "emebi_nature_avoir=" + EmebiNatAvo + "\r\n" +
+                "emebi_transport=" + EmebiTransport + "\r\n" +
+                "emebi_port=" + (EmebiPortDansValeur ? "1" : "0") + "\r\n" +
+                "emebi_dossier=" + EmebiDir + "\r\n", Encoding.UTF8);
         }
 
         public string DossierName
@@ -340,6 +382,22 @@ namespace SageBridge
         public int UD;
         // Résultat de l'export
         public string Existing = "", Target = "", Status = "", Error = "";
+    }
+
+    // Ligne de déclaration EMEBI (expédition) : une par pièce et par code SH. Valeur et masse non arrondies.
+    class EmebiLine
+    {
+        public string Num = "", Kind = "", Client = "", Nom = "", Pays = "", Tva = "", Sh = "", Articles = "";
+        public DateTime Date;
+        public double Valeur, Masse, Port;
+        public string Regime = "", Nature = "", Transport = "";
+        public List<string> Alertes = new List<string>();
+    }
+
+    class EmebiResult
+    {
+        public List<EmebiLine> Lines = new List<EmebiLine>();
+        public List<string> Notes = new List<string>();   // pièces ignorées ou remarques générales
     }
 
     // ───────────────────────── Normalisation (sans accents, sans casse) ─────────────────────────
@@ -556,6 +614,41 @@ namespace SageBridge
             if (key == "FR" || key == "MC") return "Local";
             if (EuMembers.Contains(key)) return "CEE";
             return "Hors CEE";
+        }
+
+        // Autre État membre de l'UE (France et Monaco exclus).
+        public static bool IsEu(string key) { return EuMembers.Contains(key); }
+
+        // Formats des N° TVA intracommunautaires (préfixe retiré), d'après VIES.
+        static readonly Dictionary<string, string> VatFormats = new Dictionary<string, string> {
+            { "AT", @"^U\d{8}$" }, { "BE", @"^[01]\d{9}$" }, { "BG", @"^\d{9,10}$" }, { "CY", @"^\d{8}[A-Z]$" },
+            { "CZ", @"^\d{8,10}$" }, { "DE", @"^\d{9}$" }, { "DK", @"^\d{8}$" }, { "EE", @"^\d{9}$" },
+            { "EL", @"^\d{9}$" }, { "ES", @"^[A-Z0-9]\d{7}[A-Z0-9]$" }, { "FI", @"^\d{8}$" }, { "HR", @"^\d{11}$" },
+            { "HU", @"^\d{8}$" }, { "IE", @"^(\d{7}[A-Z]{1,2}|\d[A-Z+*]\d{5}[A-Z])$" }, { "IT", @"^\d{11}$" },
+            { "LT", @"^(\d{9}|\d{12})$" }, { "LU", @"^\d{8}$" }, { "LV", @"^\d{11}$" }, { "MT", @"^\d{8}$" },
+            { "NL", @"^\d{9}B\d{2}$" }, { "PL", @"^\d{10}$" }, { "PT", @"^\d{9}$" }, { "RO", @"^\d{2,10}$" },
+            { "SE", @"^\d{12}$" }, { "SI", @"^\d{8}$" }, { "SK", @"^\d{10}$" }
+        };
+
+        // Problème détecté sur un N° TVA client de l'UE (vide si rien à signaler). paysIso2 = pays de livraison.
+        // Contrôle de format pour tous les pays, et de la clé pour la Belgique (97 − 8 premiers chiffres mod 97).
+        public static string VatProblem(string vat, string paysIso2)
+        {
+            string v = Digits(vat);
+            if (v.Length == 0) return "N° TVA du client absent de sa fiche Sage";
+            string expected = paysIso2 == "GR" ? "EL" : paysIso2;
+            if (v.Length < 4 || !char.IsLetter(v[0]) || !char.IsLetter(v[1])) return "N° TVA sans préfixe pays (ex. " + expected + "…)";
+            string prefix = v.Substring(0, 2), body = v.Substring(2);
+            if (prefix != expected) return "N° TVA d'un autre pays (" + prefix + ") que la livraison (" + paysIso2 + ")";
+            string fmt;
+            if (VatFormats.TryGetValue(prefix, out fmt) && !Regex.IsMatch(body, fmt)) return "Format de N° TVA invalide pour ce pays";
+            if (prefix == "BE")
+            {
+                long head = long.Parse(body.Substring(0, 8), CultureInfo.InvariantCulture);
+                int key = int.Parse(body.Substring(8, 2), CultureInfo.InvariantCulture);
+                if (97 - (int)(head % 97) != key) return "Clé de contrôle du N° TVA belge fausse (faute de frappe ?)";
+            }
+            return "";
         }
 
         // Le COM de Sage stocke le RTF tel quel : on convertit en texte (retours à la ligne conservés).
@@ -1215,6 +1308,74 @@ namespace SageBridge
                 }
             }
             finally { try { Marshal.FinalReleaseComObject(t); } catch { } }
+            articlesCache = outp;
+            articlesCacheDossier = cfg.DossierPath;
+            return outp;
+        }
+
+        // ── Désignations des articles gardées en mémoire (1.4.3) ──
+        // Incident signalé le 09/12/2026 : « quand on fait vite », des lignes arrivaient dans Sage avec le code
+        // article mais sans sa désignation. L'extension lit GET /articles juste avant chaque création (délai 15 s) ;
+        // cette lecture attendait dans la file COM derrière la facture précédente (ou un balayage clients, ou Sage
+        // occupé par une fenêtre) : au-delà de 15 s, l'extension envoyait des descriptions vides ou réduites au code.
+        // Désormais : GET /articles répond tout de suite avec la dernière liste lue (relue en arrière-plan), et une
+        // ligne reçue sans description (ou dont la 1re ligne n'est que le code article) reçoit la désignation Sage.
+        volatile List<Dictionary<string, object>> articlesCache;
+        volatile string articlesCacheDossier;
+        int articlesRefreshQueued;
+
+        public List<Dictionary<string, object>> ArticlesFast()
+        {
+            List<Dictionary<string, object>> c = articlesCache;
+            if (c != null && articlesCacheDossier == cfg.DossierPath)
+            {
+                if (Interlocked.CompareExchange(ref articlesRefreshQueued, 1, 0) == 0)
+                    queue.Add(delegate
+                    {
+                        try { if (SageWindowOpen()) ListArticlesInner(); }   // jamais de connexion COM sans fenêtre Sage (règle 1)
+                        catch (Exception e) { Log("Relecture des articles en arrière-plan : " + ComMessage(e)); }
+                        finally { Interlocked.Exchange(ref articlesRefreshQueued, 0); }
+                    });
+                return c;
+            }
+            return ListArticles();
+        }
+
+        // Désignation Sage d'un article (thread COM). Liste lue si elle n'est pas encore en mémoire.
+        string ArticleName(string code)
+        {
+            if (string.IsNullOrEmpty(code)) return "";
+            List<Dictionary<string, object>> c = articlesCache;
+            if (c == null || articlesCacheDossier != cfg.DossierPath)
+            {
+                try { c = ListArticlesInner(); } catch (Exception e) { Log("Désignations des articles illisibles : " + ComMessage(e)); return ""; }
+            }
+            foreach (Dictionary<string, object> a in c)
+                if (string.Equals(Convert.ToString(a["code"]).Trim(), code.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return Norm.RtfToText(Convert.ToString(a["nom"])).Trim();
+            return "";
+        }
+
+        // Description d'une ligne à écrire dans Sage : celle de la commande, complétée par la désignation de
+        // l'article si elle est vide ou si sa 1re ligne n'est que le code article (repli de l'extension quand
+        // elle n'a pas pu lire la liste des articles). res == null : calcul sans message (simulation de fusion).
+        string LineDescription(InvoiceLine l, InvoiceResult res)
+        {
+            string desc = Norm.RtfToText(l.Description) ?? "";
+            string trimmed = desc.Trim();
+            int nl = trimmed.IndexOf('\n');
+            string first = (nl < 0 ? trimmed : trimmed.Substring(0, nl)).Trim();
+            bool empty = trimmed.Length == 0;
+            bool codeOnly = !empty && string.Equals(first, (l.Code ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+            if (!empty && !codeOnly) return desc;
+            string nom = ArticleName(l.Code);
+            if (nom.Length == 0) return desc;
+            string outp = empty ? nom : nom + trimmed.Substring(first.Length);
+            if (res != null)
+            {
+                res.Messages.Add("Ligne « " + l.Code + " » reçue " + (empty ? "sans description" : "avec le seul code article") + " : désignation Sage « " + nom + " » ajoutée.");
+                Log("Description complétée : article " + l.Code + " reçu " + (empty ? "sans description" : "avec le seul code") + " → « " + nom + " ».");
+            }
             return outp;
         }
 
@@ -1262,28 +1423,68 @@ namespace SageBridge
             return s == "1" || s == "true" || s == "-1" || s == "oui";
         }
 
+        // Ouvre PieceHCli et résout les rubriques par nom (valeurs de secours : PieceFieldDefaults).
+        dynamic OpenPiecesTable(out Dictionary<string, int> f)
+        {
+            dynamic t = doc.OpenTable(TBL_PIECES_CLI);
+            string tname = "";
+            try { tname = (string)t.TableName; } catch { }
+            if (!string.Equals(tname, "PieceHCli", StringComparison.OrdinalIgnoreCase))
+            {
+                try { Marshal.FinalReleaseComObject(t); } catch { }
+                throw new Exception("La table des pièces clients n'a pas été trouvée (table « " + tname + " » à la place) : version de Sage 50 non prise en charge.");
+            }
+            f = new Dictionary<string, int>(PieceFieldDefaults, StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                dynamic coll = t.Fields;
+                int n = (int)coll.Count;
+                for (int i = 1; i <= n; i++)
+                {
+                    try { dynamic fd = coll.Item(i); string nm = (string)fd.Name; if (f.ContainsKey(nm)) f[nm] = (int)fd.Id; } catch { }
+                }
+            }
+            catch { }
+            return t;
+        }
+
+        // Lit la fiche courante. Les pièces soldées ne sont lues qu'en partie (n°, nom, HT) :
+        // elles ne servent qu'à signaler « déjà soldée ». Renvoie null si la fiche n'a pas de numéro.
+        static PieceRow ReadPieceRow(dynamic t, Dictionary<string, int> f)
+        {
+            var p = new PieceRow();
+            p.Num = ValStr(t, f["Num"]);
+            if (p.Num.Length == 0) return null;
+            p.TypePiece = ValStr(t, f["TypePiece"]);
+            p.Societe = ValStr(t, f["Societe"]);
+            p.CliName = ValStr(t, f["CliName"]);
+            p.TotalHT = ValNum(t, f["TotalHT"]);
+            p.Soldee = ValBool(t, f["Solde"]);
+            p.ModeRglt = ValStr(t, f["ModeRglt"]);
+            if (!p.Soldee)
+            {
+                p.Type = ValStr(t, f["Type"]);
+                p.Date = ValStr(t, f["DtPiece"]);
+                p.Client = ValStr(t, f["Client"]);
+                p.TotalTTC = ValNum(t, f["TotalTTC"]);
+                p.SoldeDu = ValNum(t, f["SoldeDu"]);
+                p.MtRegle = ValNum(t, f["MtRegle"]);
+                p.Valide = ValBool(t, f["Valide"]);
+                p.Statut = ValStr(t, f["Statut"]);
+            }
+            else p.Statut = "Soldé";
+            return p;
+        }
+
+        // Lecture complète, fiche par fiche (repli si l'index « Etat » n'est pas disponible ; GET /factures?tout=1).
         List<PieceRow> ListPiecesInner(Action<int, int> progress)
         {
             EnsureOpen();
             var outp = new List<PieceRow>();
-            dynamic t = doc.OpenTable(TBL_PIECES_CLI);
+            Dictionary<string, int> f;
+            dynamic t = OpenPiecesTable(out f);
             try
             {
-                string tname = "";
-                try { tname = (string)t.TableName; } catch { }
-                if (!string.Equals(tname, "PieceHCli", StringComparison.OrdinalIgnoreCase))
-                    throw new Exception("La table des pièces clients n'a pas été trouvée (table « " + tname + " » à la place) : version de Sage 50 non prise en charge.");
-                var f = new Dictionary<string, int>(PieceFieldDefaults, StringComparer.OrdinalIgnoreCase);
-                try
-                {
-                    dynamic coll = t.Fields;
-                    int n = (int)coll.Count;
-                    for (int i = 1; i <= n; i++)
-                    {
-                        try { dynamic fd = coll.Item(i); string nm = (string)fd.Name; if (f.ContainsKey(nm)) f[nm] = (int)fd.Id; } catch { }
-                    }
-                }
-                catch { }
                 int total = 0;
                 try { total = (int)t.NbN; } catch { }
                 bool more = false;
@@ -1293,36 +1494,155 @@ namespace SageBridge
                 {
                     done++;
                     if (progress != null && (done % 25 == 0 || done == total)) progress(done, total);
-                    var p = new PieceRow();
-                    p.Num = ValStr(t, f["Num"]);
-                    if (p.Num.Length > 0)
-                    {
-                        p.TypePiece = ValStr(t, f["TypePiece"]);
-                        p.Societe = ValStr(t, f["Societe"]);
-                        p.CliName = ValStr(t, f["CliName"]);
-                        p.TotalHT = ValNum(t, f["TotalHT"]);
-                        p.Soldee = ValBool(t, f["Solde"]);
-                        p.ModeRglt = ValStr(t, f["ModeRglt"]);
-                        if (!p.Soldee)
-                        {
-                            p.Type = ValStr(t, f["Type"]);
-                            p.Date = ValStr(t, f["DtPiece"]);
-                            p.Client = ValStr(t, f["Client"]);
-                            p.TotalTTC = ValNum(t, f["TotalTTC"]);
-                            p.SoldeDu = ValNum(t, f["SoldeDu"]);
-                            p.MtRegle = ValNum(t, f["MtRegle"]);
-                            p.Valide = ValBool(t, f["Valide"]);
-                            p.Statut = ValStr(t, f["Statut"]);
-                        }
-                        else p.Statut = "Soldé";
-                        outp.Add(p);
-                    }
+                    try { PieceRow p = ReadPieceRow(t, f); if (p != null) outp.Add(p); } catch { }
                     try { more = (bool)t.Next(); } catch { break; }
                 }
                 Log("Pièces clients lues : " + outp.Count + ".");
             }
             finally { try { Marshal.FinalReleaseComObject(t); } catch { } }
             return outp;
+        }
+
+        // ── Lecture des pièces NON SOLDÉES par l'index « Etat » (1.4.3) ──
+        // Vérifié live le 09/12/2026 (957 pièces) : l'index n° 4 « Etat » de PieceHCli range les fiches par
+        // Type (5 facture, 6 avoir…), puis « Etat de la pièce » (Status, fid 89 : 16 = validée non soldée,
+        // 24 = soldée), puis numéro. ITable.ReadN(n) lit directement la n-ième fiche DANS L'ORDRE DE L'INDEX
+        // courant (0 ms). On repère les limites de chaque bloc (même Type + même Status) par dichotomie, puis
+        // on ne lit en entier que les blocs non soldés : le coût dépend du nombre de pièces non soldées, pas
+        // du nombre total de pièces (≈ 20 lectures par bloc pour 50 000 pièces).
+        // Des blocs soldés, on ne lit que les numéros demandés (wanted, dichotomie sur le numéro) et les
+        // `recentSoldees` derniers numéros (pour signaler « déjà soldée » par nom + montant).
+        public const int IDX_PIECES_ETAT = 4;
+
+        public List<PieceRow> ListPiecesNonSoldees(Action<int, int> progress, ICollection<string> wanted, int recentSoldees)
+        {
+            return Run<List<PieceRow>>(delegate
+            {
+                try { return ListPiecesNonSoldeesInner(progress, wanted, recentSoldees); }
+                catch (Exception first)
+                {
+                    Log("Échec (" + ComMessage(first) + "), nouvelle tentative après reconnexion…");
+                    Reset();
+                    return ListPiecesNonSoldeesInner(progress, wanted, recentSoldees);
+                }
+            }, 600000);
+        }
+
+        // Numéro de l'index « Etat » (cherché par son nom), ou -1.
+        static int FindEtatIndex(dynamic t)
+        {
+            for (int k = 0; k <= 15; k++)
+            {
+                string nm = "";
+                try { nm = Convert.ToString(t.IndexName(k, 0)); } catch { }
+                if (Norm.Text(nm) == "etat") return k;
+            }
+            return -1;
+        }
+
+        List<PieceRow> ListPiecesNonSoldeesInner(Action<int, int> progress, ICollection<string> wanted, int recentSoldees)
+        {
+            EnsureOpen();
+            var sw = Stopwatch.StartNew();
+            Dictionary<string, int> f;
+            dynamic t = OpenPiecesTable(out f);
+            try
+            {
+                int fStatus = 89;
+                try
+                {
+                    dynamic coll = t.Fields;
+                    int nf = (int)coll.Count;
+                    for (int i = 1; i <= nf; i++)
+                    {
+                        try { dynamic fd = coll.Item(i); if ((string)fd.Name == "Status") { fStatus = (int)fd.Id; break; } } catch { }
+                    }
+                }
+                catch { }
+                int idx = FindEtatIndex(t);
+                int total = 0;
+                try { total = (int)t.NbN; } catch { }
+                bool idxOk = false;
+                if (idx >= 0)
+                {
+                    try { t.CurIndex = idx; idxOk = (int)t.CurIndex == idx; } catch { }
+                }
+                if (!idxOk)
+                {
+                    Log("Index « Etat » des pièces clients introuvable : lecture complète de la table.");
+                    try { Marshal.FinalReleaseComObject(t); } catch { }
+                    t = null;
+                    return ListPiecesInner(progress);
+                }
+
+                var outp = new List<PieceRow>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var want = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (wanted != null) foreach (string w in wanted) if (!string.IsNullOrEmpty(w)) want.Add(w.Trim());
+                int reads = 0, openCount = 0, soldCount = 0, blocks = 0;
+                dynamic tt = t;
+
+                Func<int, bool> readN = delegate(int n) { reads++; try { return (bool)tt.ReadN(n); } catch { return false; } };
+                Func<int, string> keyAt = delegate(int n) { return readN(n) ? ValStr(tt, f["Type"]) + "|" + ValStr(tt, fStatus) : "\u0001" + n; };
+                Func<int, string> numAt = delegate(int n) { return readN(n) ? ValStr(tt, f["Num"]) : ""; };
+                Action add = delegate
+                {
+                    PieceRow p = ReadPieceRow(tt, f);
+                    if (p != null && seen.Add(p.Num)) { outp.Add(p); if (p.Soldee) soldCount++; else openCount++; }
+                };
+
+                int pos = 1;
+                while (pos <= total)
+                {
+                    blocks++;
+                    string key = keyAt(pos);
+                    // Dernière position du bloc [pos..last] de même clé (fiches contiguës dans l'index).
+                    int lo = pos, hi = total;
+                    while (lo < hi)
+                    {
+                        int mid = lo + (hi - lo + 1) / 2;
+                        if (keyAt(mid) == key) lo = mid; else hi = mid - 1;
+                    }
+                    int last = lo;
+                    bool firstSolde = readN(pos) && ValBool(tt, f["Solde"]);
+                    bool lastSolde = readN(last) && ValBool(tt, f["Solde"]);
+                    if (!firstSolde || !lastSolde)
+                    {
+                        // Bloc non soldé (ou mélangé, par prudence) : lu en entier, chaque fiche garde son propre état.
+                        for (int n = pos; n <= last; n++)
+                        {
+                            if (readN(n)) add();
+                            if (progress != null && (n % 25 == 0 || n == last)) progress(n, total);
+                        }
+                    }
+                    else
+                    {
+                        // Bloc soldé : les derniers numéros (les plus récents)…
+                        if (recentSoldees > 0)
+                            for (int n = Math.Max(pos, last - recentSoldees + 1); n <= last; n++)
+                                if (readN(n)) add();
+                        // … et les numéros demandés, par dichotomie (bloc trié par numéro ; vérifié par égalité).
+                        foreach (string w in want)
+                        {
+                            if (seen.Contains(w)) continue;
+                            int a = pos, b = last;
+                            while (a <= b)
+                            {
+                                int mid = a + (b - a) / 2;
+                                int c = string.Compare(numAt(mid), w, StringComparison.OrdinalIgnoreCase);
+                                if (c == 0) { add(); break; }
+                                if (c < 0) a = mid + 1; else b = mid - 1;
+                            }
+                        }
+                        if (progress != null) progress(last, total);
+                    }
+                    pos = last + 1;
+                }
+                Log("Pièces clients lues par l'index « Etat » : " + openCount + " non soldée(s), " + soldCount + " soldée(s) utiles, sur "
+                    + total + " pièce(s) (" + blocks + " bloc(s), " + reads + " lectures, " + sw.ElapsedMilliseconds + " ms).");
+                return outp;
+            }
+            finally { if (t != null) { try { Marshal.FinalReleaseComObject(t); } catch { } } }
         }
 
         // ── Modes de paiement (table Mop, kCtaTableIdMop = 105003, vérifiée live le 03/11/2026) ──
@@ -1426,8 +1746,226 @@ namespace SageBridge
             });
         }
 
+        // ── Déclaration EMEBI (1.4.2) — lecture seule ──
+        // Factures et avoirs VALIDÉS du mois livrés dans un autre pays de l'UE. Pour chaque pièce, les lignes sont
+        // regroupées par code SH (nomenclature NC8 écrite « SH:71171900 » dans les Observations de l'article) ;
+        // masse = quantité × poids unitaire net de l'article (kg). Pays = pays de livraison de la pièce, sinon de
+        // facturation, sinon de la fiche client. Rubriques PieceHCli vérifiées live le 25/11/2026 : PortSansTVA 18,
+        // PortSoumisTVA 19, TotalPoidsNet 27, CtyCode 44, Adr1Liv 206, VilleLiv 210, CtyCodeLiv 211. Article : PoidsUnitaireNet 15, Observation 46.
+        static readonly Dictionary<string, int> EmebiPieceFields = new Dictionary<string, int> {
+            { "PortSansTVA", 18 }, { "PortSoumisTVA", 19 }, { "TotalPoidsNet", 27 }, { "CtyCode", 44 }, { "CtyCodeLiv", 211 },
+            { "Adr1Liv", 206 }, { "VilleLiv", 210 }
+        };
+        public const int TYPE_AVOIR = 5;
+
+        public EmebiResult EmebiMonth(int year, int month, Settings s)
+        {
+            return Run<EmebiResult>(delegate
+            {
+                try { return EmebiMonthInner(year, month, s); }
+                catch (Exception first)
+                {
+                    Log("Échec (" + ComMessage(first) + "), nouvelle tentative après reconnexion…");
+                    Reset();
+                    return EmebiMonthInner(year, month, s);
+                }
+            }, 600000);
+        }
+
+        // Code SH (8 chiffres) lu dans un texte d'Observations : « SH:71171900 », « SH 7117 19 00 » ou le code seul.
+        public static string ShFromText(string obs)
+        {
+            if (string.IsNullOrEmpty(obs)) return "";
+            string t = Norm.RtfToText(obs);
+            Match m = Regex.Match(t, @"SH\s*:?\s*((?:\d\s*){8})", RegexOptions.IgnoreCase);
+            if (m.Success) return Regex.Replace(m.Groups[1].Value, @"\s", "");
+            m = Regex.Match(t.Trim(), @"^((?:\d\s*){8})$");
+            return m.Success ? Regex.Replace(m.Groups[1].Value, @"\s", "") : "";
+        }
+
+        static Dictionary<string, int> ResolveFields(dynamic t, Dictionary<string, int> defaults)
+        {
+            var f = new Dictionary<string, int>(defaults, StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                dynamic coll = t.Fields;
+                int n = (int)coll.Count;
+                for (int i = 1; i <= n; i++)
+                {
+                    try { dynamic fd = coll.Item(i); string nm = (string)fd.Name; if (f.ContainsKey(nm)) f[nm] = (int)fd.Id; } catch { }
+                }
+            }
+            catch { }
+            return f;
+        }
+
+        EmebiResult EmebiMonthInner(int year, int month, Settings s)
+        {
+            EnsureOpen();
+            var res = new EmebiResult();
+
+            // 1. Articles : poids unitaire net et code SH.
+            var poids = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var sh = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            dynamic ta = doc.OpenTable(ResolveArticleTableId());
+            try
+            {
+                var fa = ResolveFields(ta, new Dictionary<string, int> { { "Code", 1 }, { "PoidsUnitaireNet", 15 }, { "Observation", 46 } });
+                bool more = false;
+                try { more = (bool)ta.First(); } catch { }
+                int safety = 100000;
+                while (more && safety-- > 0)
+                {
+                    string code = ValStr(ta, fa["Code"]);
+                    if (code.Length > 0)
+                    {
+                        poids[code] = ValNum(ta, fa["PoidsUnitaireNet"]);
+                        sh[code] = ShFromText(ValStr(ta, fa["Observation"]));
+                    }
+                    try { more = (bool)ta.Next(); } catch { break; }
+                }
+            }
+            finally { try { Marshal.FinalReleaseComObject(ta); } catch { } }
+
+            // 2. Clients : N° TVA et pays de la fiche.
+            var clients = new Dictionary<string, ClientRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (ClientRow r in ReadClients()) if (!clients.ContainsKey(r.Code)) clients[r.Code] = r;
+
+            // 3. Pièces du mois livrées dans l'UE.
+            var heads = new List<EmebiLine>();
+            var totalPoids = new Dictionary<EmebiLine, double>();
+            var totalHT = new Dictionary<EmebiLine, double>();
+            dynamic t = doc.OpenTable(TBL_PIECES_CLI);
+            try
+            {
+                string tname = "";
+                try { tname = (string)t.TableName; } catch { }
+                if (!string.Equals(tname, "PieceHCli", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("La table des pièces clients n'a pas été trouvée (table « " + tname + " » à la place) : version de Sage 50 non prise en charge.");
+                var all = new Dictionary<string, int>(PieceFieldDefaults);
+                foreach (var kv in EmebiPieceFields) all[kv.Key] = kv.Value;
+                var f = ResolveFields(t, all);
+                bool more = false;
+                try { more = (bool)t.First(); } catch { }
+                int safety = 500000;
+                while (more && safety-- > 0)
+                {
+                    DateTime dt = ValDate(t, f["DtPiece"]);
+                    if (dt.Year == year && dt.Month == month && ValBool(t, f["Valide"]))
+                    {
+                        string k = Norm.Text(ValStr(t, f["TypePiece"]));
+                        string kind = k.Contains("avoir") ? "avoir" : (k.Contains("facture") && !k.Contains("acompte") ? "facture" : "");
+                        string num = ValStr(t, f["Num"]);
+                        if (kind.Length > 0 && num.Length > 0)
+                        {
+                            var h = new EmebiLine { Num = num, Kind = kind, Date = dt };
+                            h.Client = ValStr(t, f["Client"]);
+                            string soc = ValStr(t, f["Societe"]);
+                            h.Nom = soc.Length > 0 ? soc : ValStr(t, f["CliName"]);
+                            ClientRow cr; clients.TryGetValue(h.Client, out cr);
+                            // Sans adresse de livraison sur la pièce, Sage laisse « FRA » dans CtyCodeLiv (vu le 25/11/2026) :
+                            // le pays de livraison ne compte que si l'adresse de livraison est remplie.
+                            string pays = "";
+                            bool hasLiv = (ValStr(t, f["Adr1Liv"]) + ValStr(t, f["VilleLiv"])).Trim().Length > 0;
+                            foreach (string c in new[] { hasLiv ? ValStr(t, f["CtyCodeLiv"]) : "", ValStr(t, f["CtyCode"]), cr == null ? "" : cr.PaysBrut })
+                                if (pays.Length == 0 && c.Trim().Length > 0) pays = Norm.CountryKey(c);
+                            if (pays.Length == 0) pays = "FR";
+                            if (Norm.IsEu(pays))
+                            {
+                                h.Pays = pays;
+                                h.Tva = cr == null ? "" : Norm.Digits(cr.Nii);
+                                h.Port = Math.Abs(ValNum(t, f["PortSansTVA"])) + Math.Abs(ValNum(t, f["PortSoumisTVA"]));
+                                totalPoids[h] = Math.Abs(ValNum(t, f["TotalPoidsNet"]));
+                                totalHT[h] = Math.Abs(ValNum(t, f["TotalHT"]));
+                                heads.Add(h);
+                            }
+                            else if (cr != null && cr.ModeTVA == "CEE")
+                                res.Notes.Add(num + " (" + h.Nom + ") : client en TVA « CEE » mais livré en " + pays + " — non déclaré.");
+                        }
+                    }
+                    try { more = (bool)t.Next(); } catch { break; }
+                }
+            }
+            finally { try { Marshal.FinalReleaseComObject(t); } catch { } }
+
+            // 4. Lignes de chaque pièce, regroupées par code SH.
+            foreach (EmebiLine h in heads)
+            {
+                dynamic piece = doc.CreateEngine(ENG_PIECE_CLI);
+                dynamic line = doc.CreateEngine(ENG_LIGNE_CLI);
+                try
+                {
+                    int type = h.Kind == "avoir" ? TYPE_AVOIR : TYPE_FACTURE;
+                    if (!(bool)piece.Load(type, h.Num)) { res.Notes.Add(h.Num + " : Sage n'a pas pu ouvrir la pièce — non déclarée."); continue; }
+                    var groups = new Dictionary<string, EmebiLine>();
+                    var order = new List<string>();
+                    double sumHT = 0, sumKg = 0;
+                    int nb = (int)piece.NbLines;
+                    for (int i = 1; i <= nb; i++)
+                    {
+                        if (!(bool)piece.LoadLine(i, line)) continue;
+                        string art = ""; double qty = 0, pu = 0, rem = 0;
+                        try { art = (Convert.ToString((object)line.Article, CultureInfo.InvariantCulture) ?? "").Trim(); } catch { }
+                        try { qty = Math.Abs(Convert.ToDouble((object)line.Quantite, CultureInfo.InvariantCulture)); } catch { }
+                        try { pu = Math.Abs(Convert.ToDouble((object)line.PUHT, CultureInfo.InvariantCulture)); } catch { }
+                        try { rem = Convert.ToDouble((object)line.TauxRemise, CultureInfo.InvariantCulture); } catch { }
+                        double ht = qty * pu * (1 - rem / 100.0);
+                        if (art.Length == 0 && ht == 0) continue;   // ligne de texte
+                        string code; sh.TryGetValue(art, out code); code = code ?? "";
+                        double kg = 0; double pw;
+                        if (poids.TryGetValue(art, out pw)) kg = qty * pw;
+                        EmebiLine g;
+                        if (!groups.TryGetValue(code, out g))
+                        {
+                            g = new EmebiLine { Num = h.Num, Kind = h.Kind, Date = h.Date, Client = h.Client, Nom = h.Nom, Pays = h.Pays, Tva = h.Tva, Sh = code };
+                            groups[code] = g; order.Add(code);
+                        }
+                        g.Valeur += ht; g.Masse += kg; sumHT += ht; sumKg += kg;
+                        if (art.Length > 0 && !g.Articles.Split(',').Contains(art)) g.Articles = g.Articles.Length == 0 ? art : g.Articles + "," + art;
+                        if (art.Length > 0 && code.Length == 0 && !g.Alertes.Contains("Code SH absent : " + art))
+                            g.Alertes.Add("Code SH absent : " + art);
+                        if (art.Length > 0 && pw <= 0 && qty > 0 && !g.Alertes.Contains("Poids absent : " + art))
+                            g.Alertes.Add("Poids absent : " + art);
+                    }
+                    if (order.Count == 0) { res.Notes.Add(h.Num + " (" + h.Nom + ") : aucune ligne d'article — non déclarée."); continue; }
+                    // Remise globale de la pièce : ramène la somme des lignes au total HT de la pièce.
+                    double factor = sumHT > 0 && totalHT[h] > 0 ? totalHT[h] / sumHT : 1;
+                    double port = s.EmebiPortDansValeur ? h.Port : 0;
+                    // Sans poids d'article, on répartit le poids net total calculé par Sage au prorata de la valeur.
+                    bool usePieceKg = sumKg <= 0 && totalPoids[h] > 0;
+                    string vatPb = Norm.VatProblem(h.Tva, h.Pays);
+                    foreach (string c in order)
+                    {
+                        EmebiLine g = groups[c];
+                        double share = sumHT > 0 ? g.Valeur / sumHT : 1.0 / order.Count;
+                        g.Valeur = g.Valeur * factor + port * share;
+                        if (usePieceKg) g.Masse = totalPoids[h] * share;
+                        g.Port = h.Port * share;
+                        g.Regime = h.Kind == "avoir" ? s.EmebiRegAvo : s.EmebiRegFac;
+                        g.Nature = h.Kind == "avoir" ? s.EmebiNatAvo : s.EmebiNatFac;
+                        g.Transport = s.EmebiTransport;
+                        if (vatPb.Length > 0) g.Alertes.Insert(0, vatPb);
+                        if (Math.Round(g.Valeur) < 1) g.Alertes.Add("Valeur arrondie à 0 €");
+                        res.Lines.Add(g);
+                    }
+                }
+                finally
+                {
+                    try { Marshal.FinalReleaseComObject(line); } catch { }
+                    try { Marshal.FinalReleaseComObject(piece); } catch { }
+                }
+            }
+            res.Lines.Sort(delegate(EmebiLine a, EmebiLine b)
+            {
+                int c = string.CompareOrdinal(b.Kind, a.Kind);   // factures puis avoirs
+                return c != 0 ? c : string.CompareOrdinal(a.Num + a.Sh, b.Num + b.Sh);
+            });
+            Log("EMEBI " + month.ToString("00") + "/" + year + " : " + heads.Count + " pièce(s) UE, " + res.Lines.Count + " ligne(s).");
+            return res;
+        }
+
         // Outil de développement : ouvre une table et liste ses rubriques (GET /diag?id=…&fids=…).
-        public Dictionary<string, object> Diag(int tableId, int[] fids)
+        public Dictionary<string, object> Diag(int tableId, int[] fids, bool probeIndexes, string key, int keyFid)
         {
             return Run<Dictionary<string, object>>(delegate
             {
@@ -1463,10 +2001,98 @@ namespace SageBridge
                     }
                     catch (Exception e) { fields.Add("ERR Fields : " + ComMessage(e)); }
                     d["fields"] = fields;
+                    int scanIdx;
+                    if (key != null && key.StartsWith("scan:") && int.TryParse(key.Substring(5), out scanIdx))
+                    {
+                        // Parcours complet dans l'ordre d'un index : une ligne compacte par fiche.
+                        var rows = new List<string>();
+                        var sw = Stopwatch.StartNew();
+                        t.CurIndex = scanIdx;
+                        bool more = (bool)t.First();
+                        while (more && rows.Count < 200000) { rows.Add(DiagRow(t, fids)); more = (bool)t.Next(); }
+                        d["scanMs"] = sw.ElapsedMilliseconds;
+                        d["scan"] = rows;
+                    }
+                    else if (key != null && key.StartsWith("readn:"))
+                    {
+                        // readn:<index>:<n1>,<n2>… : ITable.ReadN(n) après CurIndex = index (n = rang dans l'index ?).
+                        string[] parts = key.Split(':');
+                        var rows = new List<string>();
+                        t.CurIndex = int.Parse(parts[1]);
+                        foreach (string s in parts[2].Split(','))
+                        {
+                            var sw = Stopwatch.StartNew();
+                            try { object r = t.ReadN(int.Parse(s)); rows.Add("ReadN(" + s + ")=" + Convert.ToString(r) + " " + sw.ElapsedMilliseconds + " ms : " + DiagRow(t, fids)); }
+                            catch (Exception e) { rows.Add("ReadN(" + s + ") ERR " + ComMessage(e)); }
+                        }
+                        try { bool nx = (bool)t.Next(); rows.Add("puis Next()=" + nx + " : " + DiagRow(t, fids)); } catch (Exception e) { rows.Add("Next ERR " + ComMessage(e)); }
+                        d["readn"] = rows;
+                    }
+                    else if (probeIndexes) d["indexes"] = DiagIndexes(t, fids, key, keyFid);
                 }
                 finally { try { Marshal.FinalReleaseComObject(t); } catch { } }
                 return d;
             });
+        }
+
+        // Outil de développement (lecture seule) : index de la table (ITable.IndexName / CurIndex), premières et
+        // dernières fiches dans l'ordre de chaque index ; avec key, recherche ITable.Read(kReadModeExact, index).
+        static List<object> DiagIndexes(dynamic t, int[] fids, string key, int keyFid)
+        {
+            var outp = new List<object>();
+            int orig = -1;
+            try { orig = (int)t.CurIndex; } catch { }
+            for (int k = 0; k <= 40; k++)
+            {
+                var d = new Dictionary<string, object>();
+                d["index"] = k;
+                bool any = false;
+                for (int nt = 0; nt <= 2; nt++)
+                {
+                    try { string nm = Convert.ToString(t.IndexName(k, nt)); d["name" + nt] = nm; if (!string.IsNullOrEmpty(nm)) any = true; }
+                    catch (Exception e) { d["name" + nt] = "ERR " + ComMessage(e); }
+                }
+                try { t.CurIndex = k; d["curIndex"] = (int)t.CurIndex; }
+                catch (Exception e) { d["curIndex"] = "ERR " + ComMessage(e); if (!any) { if (k > 3) break; continue; } }
+                var sample = new List<string>();
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    bool more = (bool)t.First();
+                    for (int i = 0; i < 4 && more; i++) { sample.Add("first+" + i + " : " + DiagRow(t, fids)); more = (bool)t.Next(); }
+                    more = (bool)t.Last();
+                    for (int i = 0; i < 3 && more; i++) { sample.Add("last-" + i + " : " + DiagRow(t, fids)); more = (bool)t.Prev(); }
+                }
+                catch (Exception e) { sample.Add("ERR " + ComMessage(e)); }
+                if (!string.IsNullOrEmpty(key))
+                {
+                    try
+                    {
+                        sw.Restart();
+                        try { t.Clear(false); } catch { }
+                        t.SetVal(keyFid, key);
+                        object r = t.Read(0, k);
+                        sample.Add("Read(exact, \"" + key + "\") = " + Convert.ToString(r) + " en " + sw.ElapsedMilliseconds + " ms : " + DiagRow(t, fids));
+                    }
+                    catch (Exception e) { sample.Add("Read ERR " + ComMessage(e)); }
+                }
+                d["sample"] = sample;
+                outp.Add(d);
+            }
+            try { if (orig >= 0) t.CurIndex = orig; } catch { }
+            return outp;
+        }
+
+        static string DiagRow(dynamic t, int[] fids)
+        {
+            var parts = new List<string>();
+            try { parts.Add("N=" + (int)t.CurN); } catch { }
+            foreach (int fid in fids)
+            {
+                try { object o = t.GetVal(fid); parts.Add(fid + "=" + (o == null ? "" : Convert.ToString(o, CultureInfo.InvariantCulture))); }
+                catch { parts.Add(fid + "=ERR"); }
+            }
+            return string.Join(" ", parts.ToArray());
         }
 
         // ── Export PDF des pièces (1.4.0) ──
@@ -1803,7 +2429,7 @@ namespace SageBridge
                 if (l.HasPuht) line.PUHT = l.Puht;   // AddLine garde ce prix (AddLineAutoCalc le remplacerait par le tarif)
                 double tva = exonere ? 0 : l.Tva;
                 if (tva >= 0) { try { line.TauxTVA = tva; } catch (Exception e) { res.Messages.Add("TVA ligne " + (n + 1) + " : " + ComMessage(e)); } }
-                string desc = Norm.RtfToText(l.Description);
+                string desc = LineDescription(l, res);
                 if (!string.IsNullOrEmpty(desc)) { try { line.Description = desc; } catch (Exception e) { res.Messages.Add("Description ligne " + (n + 1) + " : " + ComMessage(e)); } }
                 if (!(bool)piece.AddLine(line)) throw new Exception("Ligne " + (n + 1) + " (article « " + l.Code + " ») refusée par Sage : l'article existe-t-il dans le dossier ?");
                 n++;
@@ -1893,7 +2519,7 @@ namespace SageBridge
             {
                 n++;
                 double tva = exonere ? 0 : l.Tva;
-                string desc = Norm.RtfToText(l.Description);
+                string desc = LineDescription(l, res);
                 ExistingLine hit = null; string newDesc = null;
                 foreach (ExistingLine e in existing)
                 {
@@ -1988,7 +2614,7 @@ namespace SageBridge
                             double tv = exonere ? 0 : l.Tva;
                             foreach (ExistingLine e in ex)
                                 if (string.Equals(e.Article.Trim(), l.Code.Trim(), StringComparison.OrdinalIgnoreCase) && l.HasPuht && Math.Abs(e.Puht - l.Puht) <= 0.00005
-                                    && (tv < 0 || Math.Abs(e.Tva - tv) <= 0.001) && MergeDesc(e.Desc, Norm.RtfToText(l.Description)) != null) { res.LinesMerged++; break; }
+                                    && (tv < 0 || Math.Abs(e.Tva - tv) <= 0.001) && MergeDesc(e.Desc, LineDescription(l, null)) != null) { res.LinesMerged++; break; }
                         }
                         res.NbLines = req.Lines.Count - res.LinesMerged;
                         res.LinesAfter = res.LinesBefore + res.NbLines;
@@ -2064,10 +2690,16 @@ namespace SageBridge
             bool exonere = mode.Length > 0 && !mode.Equals("Local", StringComparison.OrdinalIgnoreCase);
             if (exonere) res.Messages.Add("Client en mode TVA « " + mode + " » : lignes facturées à 0 % de TVA.");
 
+            string refText = null;
+            if (cfg.IsReferenceSite(req.Site) && !string.IsNullOrEmpty(req.OrderNo)) refText = req.OrderNo.Trim();
+            else if (cfg.WriteReference && !string.IsNullOrEmpty(req.Reference)) refText = req.Reference.Trim();
+
             if (req.Simulation)
             {
                 res.Ok = true; res.Simulated = true;
                 if (clientCode != null) res.Messages.Add("Simulation : la facture serait créée pour le client " + clientCode + ".");
+                res.Messages.Add("Simulation : Référence de la facture " + (string.IsNullOrEmpty(refText) ? "laissée vide." : "« " + refText + " »."));
+                foreach (InvoiceLine l in req.Lines) LineDescription(l, res);
                 res.NbLines = req.Lines.Count;
                 foreach (InvoiceLine l in req.Lines) res.TotalHT += Math.Round(l.Qty * l.Puht, 2);
                 return res;
@@ -2084,8 +2716,19 @@ namespace SageBridge
                 try { nomClient = (string)piece.Name; } catch { }
                 if (string.IsNullOrEmpty(nomClient)) throw new Exception("Client « " + clientCode + " » inconnu dans le dossier Sage.");
                 if (string.IsNullOrEmpty(res.ClientName)) res.ClientName = nomClient;
-                // La Référence de la facture reste vide sauf si l'option est activée dans Réglages (demande de Boris, 20/10/2026).
-                if (cfg.WriteReference && !string.IsNullOrEmpty(req.Reference)) { try { piece.reference = req.Reference; } catch (Exception e) { res.Messages.Add("Référence non enregistrée : " + ComMessage(e)); } }
+                // Référence de la facture : n° de commande pour les marketplaces (reference_sites, depuis 1.4.3) ;
+                // sinon le champ « reference » reçu si l'option est cochée dans Réglages ; sinon vide.
+                if (!string.IsNullOrEmpty(refText))
+                {
+                    try
+                    {
+                        piece.reference = refText;
+                        string back = "";
+                        try { back = Convert.ToString(piece.reference).Trim(); } catch { }
+                        if (back.Length > 0 && back != refText) res.Messages.Add("Référence enregistrée par Sage sous la forme « " + back + " » (au lieu de « " + refText + " »).");
+                    }
+                    catch (Exception e) { res.Messages.Add("Référence non enregistrée : " + ComMessage(e)); }
+                }
                 if (!string.IsNullOrEmpty(req.Remarque)) { try { piece.Remarque = req.Remarque; } catch (Exception e) { res.Messages.Add("Remarque non enregistrée : " + ComMessage(e)); } }
 
                 AddRequestLines(piece, line, req, exonere, res);
@@ -2350,11 +2993,13 @@ namespace SageBridge
         public Action<string> Log = delegate { };
         public Func<InvoiceRequest, InvoiceResult> OnInvoice;
         public Func<Dictionary<string, object>> OnStatus;
-        public Func<int, int[], Dictionary<string, object>> OnDiag;
+        public Func<int, int[], bool, string, int, Dictionary<string, object>> OnDiag;
         public Func<List<Dictionary<string, object>>> OnClients;
         public Func<List<Dictionary<string, object>>> OnArticles;
-        public Func<List<PieceRow>> OnPieces;
+        public Func<bool, List<string>, List<PieceRow>> OnPieces;
         public Func<List<string[]>> OnModes;
+        public Func<int, int, EmebiResult> OnEmebi;
+        public Func<Settings> EmebiSettings;
         public Func<string, string, double, string, string, bool, SolderResult> OnSolder;
         HttpListener listener;
         int port;
@@ -2457,10 +3102,13 @@ namespace SageBridge
                 {
                     // Lecture seule. Par défaut : pièces non soldées ; ?tout=1 pour toutes.
                     bool tout = ctx.Request.QueryString["tout"] == "1";
+                    // ?numeros=FA…,FA… : renvoie aussi ces pièces même soldées (recherche directe dans l'index).
+                    var nums = new List<string>();
+                    foreach (string n in (ctx.Request.QueryString["numeros"] ?? "").Split(',')) if (n.Trim().Length > 0) nums.Add(n.Trim());
                     var outp = new List<Dictionary<string, object>>();
-                    foreach (PieceRow p in OnPieces())
+                    foreach (PieceRow p in OnPieces(tout, nums))
                     {
-                        if (p.Soldee && !tout) continue;
+                        if (p.Soldee && !tout && !nums.Contains(p.Num)) continue;
                         var d = new Dictionary<string, object>();
                         d["numero"] = p.Num; d["type"] = p.Type; d["typePiece"] = p.TypePiece; d["nature"] = p.Kind;
                         d["date"] = p.Date; d["client"] = p.Client; d["societe"] = p.Societe; d["nomClient"] = p.CliName;
@@ -2470,6 +3118,24 @@ namespace SageBridge
                     }
                     var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                     Send(resp, 200, js.Serialize(outp)); return;
+                }
+                if (path == "/emebi" && method == "GET" && OnEmebi != null)
+                {
+                    // Lecture seule (1.4.2) : lignes EMEBI d'un mois (?annee=2026&mois=10) et le CSV qui serait produit.
+                    int an, mo;
+                    if (!int.TryParse(ctx.Request.QueryString["annee"], out an) || !int.TryParse(ctx.Request.QueryString["mois"], out mo) || mo < 1 || mo > 12)
+                    { Send(resp, 400, json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "Paramètres annee et mois attendus." } })); return; }
+                    EmebiResult er = OnEmebi(an, mo);
+                    var lines = new List<Dictionary<string, object>>();
+                    foreach (EmebiLine l in er.Lines)
+                        lines.Add(new Dictionary<string, object> {
+                            { "numero", l.Num }, { "nature", l.Kind }, { "date", l.Date.ToString("dd/MM/yyyy") }, { "client", l.Client }, { "nom", l.Nom },
+                            { "pays", l.Pays }, { "tva", l.Tva }, { "sh", l.Sh }, { "articles", l.Articles }, { "valeur", Math.Round(l.Valeur, 2) },
+                            { "masse", Math.Round(l.Masse, 3) }, { "port", Math.Round(l.Port, 2) }, { "regime", l.Regime }, { "natureTransaction", l.Nature },
+                            { "transport", l.Transport }, { "alertes", l.Alertes } });
+                    var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                    Send(resp, 200, js.Serialize(new Dictionary<string, object> { { "ok", true }, { "lignes", lines }, { "notes", er.Notes },
+                        { "csvEmebi", EmebiFile.Build(er.Lines, EmebiSettings != null ? EmebiSettings() : new Settings(), an, mo) }, { "csvErtva", EmebiFile.BuildErtva(er.Lines) } })); return;
                 }
                 if (path == "/modes" && method == "GET")
                 {
@@ -2503,7 +3169,8 @@ namespace SageBridge
                     {
                         int v; if (int.TryParse(part.Trim(), out v)) fl.Add(v);
                     }
-                    Send(resp, 200, json.Serialize(OnDiag(id, fl.ToArray()))); return;
+                    int kf; if (!int.TryParse(ctx.Request.QueryString["keyfid"], out kf)) kf = fl.Count > 0 ? fl[0] : 1;
+                    Send(resp, 200, json.Serialize(OnDiag(id, fl.ToArray(), ctx.Request.QueryString["index"] == "1", ctx.Request.QueryString["key"], kf))); return;
                 }
                 if (path == "/facture" && method == "POST")
                 {
@@ -2647,11 +3314,13 @@ namespace SageBridge
             server.Log = LogLine;
             server.OnInvoice = HandleInvoice;
             server.OnStatus = StatusDict;
-            server.OnDiag = delegate(int id, int[] fids) { return sage.Diag(id, fids); };
+            server.OnDiag = delegate(int id, int[] fids, bool idx, string key, int keyFid) { return sage.Diag(id, fids, idx, key, keyFid); };
             server.OnClients = delegate { return sage.ListClients(); };
-            server.OnArticles = delegate { return sage.ListArticles(); };
-            server.OnPieces = delegate { return sage.ListPieces(null); };
+            server.OnArticles = delegate { return sage.ArticlesFast(); };
+            server.OnPieces = delegate(bool tout, List<string> nums) { return tout ? sage.ListPieces(null) : sage.ListPiecesNonSoldees(null, nums, 0); };
             server.OnModes = delegate { return sage.ListModes(); };
+            server.OnEmebi = delegate(int an, int mo) { return sage.EmebiMonth(an, mo, cfg); };
+            server.EmebiSettings = delegate { return cfg; };
             server.OnSolder = delegate(string num, string cli, double mt, string reference, string mode, bool sim)
             {
                 if (updating) throw new Exception("SageBridge installe une mise à jour : réessayez dans une minute.");
@@ -2839,6 +3508,7 @@ namespace SageBridge
             buttons.Controls.Add(MakeButton("Ouvrir Sage 50", delegate { OpenSage(); }));
             buttons.Controls.Add(MakeButton("Rapport de paiement…", delegate { OpenPaymentReport(); }));
             buttons.Controls.Add(MakeButton("Enregistrer les PDF…", delegate { OpenPdfExport(); }));
+            buttons.Controls.Add(MakeButton("Déclaration EMEBI…", delegate { OpenEmebi(); }));
             buttons.Controls.Add(MakeButton("Historique", delegate { OpenFile(Settings.HistoryFile, "Aucune facture n'a encore été créée."); }));
             buttons.Controls.Add(MakeButton("Journal", delegate { OpenFile(Settings.LogFile, "Le journal est vide."); }));
             var btnDoc = MakeButton("Documentation", delegate { OpenFile(Program.DocPath, "La documentation n'est pas installée à côté du programme."); });
@@ -3157,7 +3827,7 @@ namespace SageBridge
                 return;
             }
             string file;
-            using (var dlg = new OpenFileDialog { Title = "Choisir le rapport de paiement (export Excel Paris Fashion Shop)", Filter = "Classeur Excel (*.xlsx)|*.xlsx" })
+            using (var dlg = new OpenFileDialog { Title = "Choisir le rapport de paiement (export Excel Paris Fashion Shop ou CSV des paiements Faire)", Filter = "Rapports de paiement (*.xlsx;*.csv)|*.xlsx;*.csv|Classeur Excel PFS (*.xlsx)|*.xlsx|Paiements Faire (*.csv)|*.csv" })
             {
                 try { dlg.InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); } catch { }
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -3183,6 +3853,21 @@ namespace SageBridge
             try
             {
                 using (var f = new PdfExportForm(cfg, sage, LogLine)) f.ShowDialog(this);
+            }
+            finally { Interlocked.Decrement(ref busy); }
+        }
+
+        void OpenEmebi()
+        {
+            if (!SageWorker.SageWindowOpen())
+            {
+                MessageBox.Show(this, "Ouvrez d'abord Sage 50" + (cfg.DossierName.Length > 0 ? " sur le dossier « " + cfg.DossierName + " »" : "") + ".", "SageBridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Interlocked.Increment(ref busy);
+            try
+            {
+                using (var f = new EmebiForm(cfg, sage, LogLine)) f.ShowDialog(this);
             }
             finally { Interlocked.Decrement(ref busy); }
         }
@@ -3488,6 +4173,138 @@ namespace SageBridge
                 Save(z, e, doc);
             }
         }
+
+        // Lit un CSV (séparateur « , » ou « ; », guillemets doublés, UTF-8 avec ou sans BOM, sinon Windows-1252).
+        public static List<string[]> ReadCsv(string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            string text;
+            try { text = new UTF8Encoding(false, true).GetString(bytes); }
+            catch (DecoderFallbackException) { text = Encoding.GetEncoding(1252).GetString(bytes); }
+            if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
+            int nl = text.IndexOf('\n');
+            string first = nl < 0 ? text : text.Substring(0, nl);
+            char sep = first.Split(';').Length > first.Split(',').Length ? ';' : ',';
+            var rows = new List<string[]>();
+            var row = new List<string>();
+            var cur = new StringBuilder();
+            bool quoted = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (quoted)
+                {
+                    if (ch == '"')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '"') { cur.Append('"'); i++; }
+                        else quoted = false;
+                    }
+                    else cur.Append(ch);
+                }
+                else if (ch == '"') quoted = true;
+                else if (ch == sep) { row.Add(cur.ToString()); cur.Length = 0; }
+                else if (ch == '\r') { }
+                else if (ch == '\n')
+                {
+                    row.Add(cur.ToString()); cur.Length = 0;
+                    if (row.Count > 1 || row[0].Length > 0) rows.Add(row.ToArray());
+                    row = new List<string>();
+                }
+                else cur.Append(ch);
+            }
+            row.Add(cur.ToString());
+            if (row.Count > 1 || row[0].Length > 0) rows.Add(row.ToArray());
+            return rows;
+        }
+
+        static void Entry(System.IO.Compression.ZipArchive z, string name, string content)
+        {
+            var e = z.CreateEntry(name);
+            using (var w = new StreamWriter(e.Open(), new UTF8Encoding(false))) w.Write(content);
+        }
+
+        static string X(string s)
+        {
+            var sb = new StringBuilder();
+            foreach (char ch in s ?? "")
+            {
+                if (ch == '&') sb.Append("&amp;"); else if (ch == '<') sb.Append("&lt;"); else if (ch == '>') sb.Append("&gt;");
+                else if (ch == '"') sb.Append("&quot;");
+                else if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') { }
+                else sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        static readonly Regex PlainNumber = new Regex(@"^-?\d{1,12}(\.\d+)?$");
+
+        // Écrit un classeur .xlsx minimal (une feuille, 1ʳᵉ ligne en gras et figée) à partir de lignes CSV.
+        // Les nombres « simples » (123.45) deviennent des nombres ; tout le reste reste du texte.
+        public static void WriteFromRows(List<string[]> rows, string dst)
+        {
+            if (File.Exists(dst)) File.Delete(dst);
+            int maxCol = 0;
+            foreach (string[] r in rows) maxCol = Math.Max(maxCol, r.Length);
+            var sb = new StringBuilder();
+            sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+            sb.Append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
+            sb.Append("<dimension ref=\"A1:" + ColName(Math.Max(0, maxCol - 1)) + Math.Max(1, rows.Count) + "\"/>");
+            sb.Append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
+            sb.Append("<cols><col min=\"1\" max=\"" + Math.Max(1, maxCol) + "\" width=\"16\" customWidth=\"1\"/></cols>");
+            sb.Append("<sheetData>");
+            for (int r = 0; r < rows.Count; r++)
+            {
+                sb.Append("<row r=\"" + (r + 1) + "\">");
+                for (int c = 0; c < rows[r].Length; c++)
+                {
+                    string v = rows[r][c] ?? "";
+                    if (v.Length == 0) continue;
+                    string refc = ColName(c) + (r + 1);
+                    string st = r == 0 ? " s=\"1\"" : "";
+                    if (r > 0 && PlainNumber.IsMatch(v) && !(v.Length > 1 && v[0] == '0' && v[1] != '.'))
+                        sb.Append("<c r=\"" + refc + "\"" + st + "><v>" + v + "</v></c>");
+                    else
+                        sb.Append("<c r=\"" + refc + "\"" + st + " t=\"inlineStr\"><is><t xml:space=\"preserve\">" + X(v) + "</t></is></c>");
+                }
+                sb.Append("</row>");
+            }
+            sb.Append("</sheetData></worksheet>");
+
+            using (var z = System.IO.Compression.ZipFile.Open(dst, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                Entry(z, "[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                    + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+                    + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+                    + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+                    + "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+                    + "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+                    + "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+                    + "</Types>");
+                Entry(z, "_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                    + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                    + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+                    + "</Relationships>");
+                Entry(z, "xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                    + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+                    + "<sheets><sheet name=\"Paiements\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+                Entry(z, "xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                    + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                    + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+                    + "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+                    + "</Relationships>");
+                Entry(z, "xl/styles.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                    + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                    + "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
+                    + "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
+                    + "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
+                    + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+                    + "<cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+                    + "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/></cellXfs>"
+                    + "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>"
+                    + "</styleSheet>");
+                Entry(z, "xl/worksheets/sheet1.xml", sb.ToString());
+            }
+        }
     }
 
     // ───────────────────────── Rapprochement d'un rapport de paiement (PFS…) ─────────────────────────
@@ -3505,6 +4322,10 @@ namespace SageBridge
         public ListViewItem Item;
         public double HtFacture = double.NaN;
         public int Fill = -1;           // 0 vert, 1 orange, 2 rouge, 3 gris
+        // Faire (CSV des paiements) : de quoi recalculer le montant versé à partir du TTC de la facture.
+        public bool Faire;
+        public double Paiement = double.NaN, Commission, PortFacture, PortRembourse, Endommage, Promo, AutresFrais;
+        public double PaiementAttendu = double.NaN;
     }
 
     class PaymentReconciler
@@ -3710,11 +4531,14 @@ namespace SageBridge
         string outPath;
         volatile bool closing;
         XlsxSheet sheet;
+        string src;          // classeur lu et recopié (le fichier choisi, ou sa conversion .xlsx si c'est un CSV)
+        bool isFaire;
         int headerRowIndex;
         List<ReportLine> lines;
         bool solderDone;
         List<PieceRow> pieces0;
         List<string[]> modes;
+        const int RECENT_SOLDEES = 2000;   // factures soldées les plus récentes lues pour signaler « déjà soldée » par nom + montant
 
         public ReconcileForm(string file, SageWorker worker, Func<string, string> hist, Action<string> logger)
         {
@@ -3802,7 +4626,18 @@ namespace SageBridge
         void WorkInner()
         {
             // 1) Fichier
-            sheet = Xlsx.Read(path);
+            src = path;
+            if (string.Equals(Path.GetExtension(path), ".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                // CSV (paiements Faire) : converti en classeur pour produire le même fichier « rapproché » coloré.
+                List<string[]> csv = Xlsx.ReadCsv(path);
+                string tmpDir = Path.Combine(Path.GetTempPath(), "SageBridge-rapprochement");
+                Directory.CreateDirectory(tmpDir);
+                src = Path.Combine(tmpDir, Path.GetFileNameWithoutExtension(path) + ".xlsx");
+                Xlsx.WriteFromRows(csv, src);
+            }
+            sheet = Xlsx.Read(src);
+            if (ReadFaire()) { MatchAll(); return; }
             int headerRow = -1, cOrder = -1, cClient = -1, cValide = -1, cCommande = -1;
             for (int r = 0; r < Math.Min(15, sheet.Rows.Count) && headerRow < 0; r++)
             {
@@ -3819,7 +4654,7 @@ namespace SageBridge
                 if (c >= 0 && v >= 0) { headerRow = r; cOrder = o; cClient = c; cValide = v; cCommande = cm; }
             }
             if (headerRow < 0)
-                throw new Exception("Colonnes « Client » et « Montant validé HT » introuvables dans la 1ʳᵉ feuille du fichier : est-ce bien un export de paiements Paris Fashion Shop ?");
+                throw new Exception("Colonnes « Client » et « Montant validé HT » introuvables dans la 1ʳᵉ feuille du fichier : est-ce bien un export de paiements Paris Fashion Shop (.xlsx) ou un CSV des paiements Faire (faire-payouts-summary-….csv) ?");
 
             headerRowIndex = sheet.Rows[headerRow].Index;
             lines = new List<ReportLine>();
@@ -3834,17 +4669,114 @@ namespace SageBridge
                 if (!double.IsNaN(hc)) { l.HtCommande = hc; l.HasHtCommande = true; }
                 lines.Add(l);
             }
+            MatchAll();
+        }
+
+        // Export « faire-payouts-summary-….csv » (Faire > Paiements) : une ligne par commande payée.
+        // Renvoie false si le fichier n'a pas les colonnes Faire (→ format PFS).
+        bool ReadFaire()
+        {
+            int headerRow = -1;
+            var col = new Dictionary<string, int>();
+            for (int r = 0; r < Math.Min(5, sheet.Rows.Count) && headerRow < 0; r++)
+            {
+                var found = new Dictionary<string, int>();
+                foreach (KeyValuePair<int, string> kv in sheet.Rows[r].Cells)
+                {
+                    // « Commission (%) » et « Commission » donnent le même texte normalisé : on distingue les pourcentages.
+                    string h = Norm.Text(kv.Value) + (kv.Value.Contains("%") ? " pct" : "");
+                    if (!found.ContainsKey(h)) found[h] = kv.Key;
+                }
+                if (found.ContainsKey("numero de commande") && found.ContainsKey("nom du commercant") && found.ContainsKey("montant du paiement")
+                    && found.ContainsKey("sous total des articles de la commande"))
+                { headerRow = r; col = found; }
+            }
+            if (headerRow < 0) return false;
+            isFaire = true;
+            headerRowIndex = sheet.Rows[headerRow].Index;
+            lines = new List<ReportLine>();
+            for (int r = headerRow + 1; r < sheet.Rows.Count; r++)
+            {
+                XlsxRow xr = sheet.Rows[r];
+                string client = Get(xr, col, "nom du commercant").Trim();
+                string order = Get(xr, col, "numero de commande").Trim();
+                double ht = Num(Get(xr, col, "sous total des articles de la commande"));
+                if (client.Length == 0 && order.Length == 0) continue;
+                var l = new ReportLine { Row = xr.Index, Order = order, Client = client, HtValide = ht, Faire = true };
+                l.Paiement = Num(Get(xr, col, "montant du paiement"));
+                l.Commission = Num0(Get(xr, col, "commission"));
+                l.PortFacture = Num0(Get(xr, col, "total des frais d expedition"));
+                l.PortRembourse = Num0(Get(xr, col, "remboursement des frais d expedition"));
+                l.Endommage = Num0(Get(xr, col, "endommage ou manquant"));
+                l.Promo = Num0(Get(xr, col, "promotions"));
+                // Frais Faire non vus dans les exports à ce jour : s'ils apparaissent, la ligne passera « À vérifier ».
+                foreach (string k in new[] { "frais de placement", "frais de paiement ach jour suivant", "frais de livraison avec insider", "assurance expedition" })
+                    l.AutresFrais += Num0(Get(xr, col, k));
+                // Montant facturé avant un article « endommagé ou manquant » retenu par Faire (piste d'avoir).
+                if (l.Endommage > 0 && !double.IsNaN(ht)) { l.HtCommande = ht + l.Endommage; l.HasHtCommande = true; }
+                lines.Add(l);
+            }
+            return true;
+        }
+
+        static string Get(XlsxRow xr, Dictionary<string, int> col, string key)
+        {
+            int c; return col.TryGetValue(key, out c) ? xr.Get(c) : "";
+        }
+
+        static double Num0(string s) { double d = Num(s); return double.IsNaN(d) ? 0 : d; }
+
+        // Faire verse : TTC de la facture − port facturé au client (gardé par Faire) − commission + remboursement du port.
+        // Une ligne « Trouvée » dont le versement ne tombe pas juste passe « À vérifier » (jamais soldée automatiquement).
+        void CheckFairePayment(ReportLine l, Dictionary<string, PieceRow> byNum)
+        {
+            if (!l.Faire || l.Numero.Length == 0 || double.IsNaN(l.Paiement)) return;
+            if (l.Resultat != PaymentReconciler.TROUVEE && l.Resultat != PaymentReconciler.VERIF) return;
+            PieceRow p;
+            if (!byNum.TryGetValue(l.Numero, out p)) return;
+            l.PaiementAttendu = Math.Round(p.TotalTTC - l.PortFacture - l.Commission + l.PortRembourse - l.AutresFrais, 2);
+            double ecart = Math.Round(l.Paiement - l.PaiementAttendu, 2);
+            string calc = "TTC " + Eur(p.TotalTTC) + (l.PortFacture != 0 ? " − port facturé " + Eur(l.PortFacture) : "")
+                + " − commission " + Eur(l.Commission) + (l.PortRembourse != 0 ? " + port remboursé " + Eur(l.PortRembourse) : "")
+                + (l.AutresFrais != 0 ? " − autres frais " + Eur(l.AutresFrais) : "");
+            string promo = l.Promo != 0 ? " (promotion Faire de " + Eur(l.Promo) + " déjà déduite du HT)" : "";
+            if (Math.Abs(ecart) <= 0.021)
+            {
+                if (l.Resultat == PaymentReconciler.TROUVEE) Note(l, "paiement Faire " + Eur(l.Paiement) + " = " + calc + promo);
+                return;
+            }
+            if (l.Resultat == PaymentReconciler.TROUVEE) { l.Resultat = PaymentReconciler.VERIF; l.Fill = 1; }
+            Note(l, "paiement Faire " + Eur(l.Paiement) + " ≠ attendu " + Eur(l.PaiementAttendu) + " (" + calc + ", écart " + Eur(ecart) + ")"
+                + (l.Endommage != 0 ? " : article endommagé ou manquant retenu par Faire " + Eur(l.Endommage) + " HT, avoir à faire ?" : "")
+                + (l.AutresFrais != 0 ? " : frais Faire inhabituels sur cette commande" : ""));
+        }
+
+        static void Note(ReportLine l, string s) { l.Remarque = l.Remarque.Length == 0 ? s : l.Remarque + " • " + s; }
+
+        void MatchAll()
+        {
             if (lines.Count == 0) throw new Exception("Aucune ligne de paiement dans le fichier.");
-            log("Rapprochement de « " + Path.GetFileName(path) + " » : " + lines.Count + " ligne(s).");
+            log("Rapprochement de « " + Path.GetFileName(path) + " »" + (isFaire ? " (paiements Faire)" : "") + " : " + lines.Count + " ligne(s).");
 
             // 2) Factures Sage (lecture seule)
             Step("Lecture des factures dans Sage…", 0, 1);
-            List<PieceRow> pieces = sage.ListPieces(delegate(int done, int total)
+            // Seules les pièces non soldées sont lues en entier (index « Etat ») ; des soldées, seulement les
+            // factures de l'historique SageBridge pour ces commandes et les plus récentes (« déjà soldée »).
+            var wanted = new List<string>();
+            if (history != null)
+                foreach (ReportLine l in lines)
+                {
+                    string h = l.Order.Length > 0 ? history(l.Order) : null;
+                    if (!string.IsNullOrEmpty(h)) wanted.Add(h);
+                }
+            List<PieceRow> pieces = sage.ListPiecesNonSoldees(delegate(int done, int total)
             {
-                Step("Lecture des factures dans Sage : " + done + " / " + total, done, total);
-            });
+                Step("Lecture des factures non soldées dans Sage : " + done + " / " + total, done, total);
+            }, wanted, RECENT_SOLDEES);
             var rec = new PaymentReconciler(pieces, history);
             pieces0 = pieces;
+            var facturesByNum = new Dictionary<string, PieceRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (PieceRow p in pieces) if (p.Kind == "facture" && !facturesByNum.ContainsKey(p.Num)) facturesByNum[p.Num] = p;
 
             // 3) Ligne par ligne
             int ok = 0, verif = 0, ko = 0, deja = 0;
@@ -3854,7 +4786,7 @@ namespace SageBridge
                 ReportLine l = lines[i];
                 Step("Rapprochement ligne " + (i + 1) + " / " + lines.Count + " : " + l.Client, i, lines.Count);
                 if (double.IsNaN(l.HtValide)) { l.Resultat = PaymentReconciler.INTROUVABLE; l.Fill = 2; l.Remarque = "montant validé HT illisible"; }
-                else rec.Match(l);
+                else { rec.Match(l); CheckFairePayment(l, facturesByNum); }
                 if (l.Resultat == PaymentReconciler.TROUVEE) ok++;
                 else if (l.Resultat == PaymentReconciler.VERIF) verif++;
                 else if (l.Resultat == PaymentReconciler.DEJA) deja++;
@@ -3899,21 +4831,30 @@ namespace SageBridge
             foreach (ReportLine l in lines)
             {
                 var v = new List<object> { l.Resultat, l.Numero, l.ClientSage, double.IsNaN(l.HtFacture) ? null : (object)l.HtFacture,
-                    double.IsNaN(l.HtFacture) || double.IsNaN(l.HtValide) ? null : (object)Math.Round(l.HtFacture - l.HtValide, 2), l.Remarque };
+                    double.IsNaN(l.HtFacture) || double.IsNaN(l.HtValide) ? null : (object)Math.Round(l.HtFacture - l.HtValide, 2) };
+                if (isFaire)
+                {
+                    v.Add(double.IsNaN(l.PaiementAttendu) ? null : (object)l.PaiementAttendu);
+                    v.Add(double.IsNaN(l.PaiementAttendu) || double.IsNaN(l.Paiement) ? null : (object)Math.Round(l.Paiement - l.PaiementAttendu, 2));
+                }
+                v.Add(l.Remarque);
                 if (solderDone) v.Add(l.Reglement.Length > 0 ? l.Reglement : null);
                 values[l.Row] = v.ToArray();
                 fills[l.Row] = l.Fill;
             }
-            var headers = new List<string> { "Rapprochement", "N° facture Sage", "Client Sage", "HT facture Sage", "Écart HT", "Remarque" };
-            if (solderDone) headers.Add("Règlement Sage");
-            int[] widths = { 16, 16, 30, 14, 10, 90, 45 };
+            var headers = new List<string> { "Rapprochement", "N° facture Sage", "Client Sage", "HT facture Sage", "Écart HT" };
+            var w = new List<int> { 16, 16, 30, 14, 10 };
+            if (isFaire) { headers.Add("Paiement attendu"); headers.Add("Écart paiement"); w.Add(16); w.Add(14); }
+            headers.Add("Remarque"); w.Add(90);
+            if (solderDone) { headers.Add("Règlement Sage"); w.Add(45); }
+            int[] widths = w.ToArray();
             string dir = Path.GetDirectoryName(path), name = Path.GetFileNameWithoutExtension(path);
             var candidates = new List<string>();
             if (!string.IsNullOrEmpty(outPath)) candidates.Add(outPath);
             for (int n = 1; n < 50; n++) candidates.Add(Path.Combine(dir, name + " - rapproché" + (n > 1 ? " (" + n + ")" : "") + ".xlsx"));
             foreach (string dst in candidates)
             {
-                try { Xlsx.WriteWithColumns(path, dst, sheet, headerRowIndex, headers.ToArray(), values, fills, widths); return dst; }
+                try { Xlsx.WriteWithColumns(src, dst, sheet, headerRowIndex, headers.ToArray(), values, fills, widths); return dst; }
                 catch (IOException) { /* fichier ouvert dans Excel : nom suivant */ }
                 catch (UnauthorizedAccessException) { }
             }
@@ -3974,7 +4915,9 @@ namespace SageBridge
             {
                 // Relecture : l'état a pu changer depuis le rapprochement (saisie dans Sage entre-temps).
                 Step("Relecture des factures dans Sage…", 0, 1);
-                List<PieceRow> fresh = sage.ListPieces(delegate(int done, int total) { Step("Relecture des factures dans Sage : " + done + " / " + total, done, total); });
+                var nums = new List<string>();
+                foreach (ReportLine l in todo) nums.Add(l.Numero);
+                List<PieceRow> fresh = sage.ListPiecesNonSoldees(delegate(int done, int total) { Step("Relecture des factures non soldées dans Sage : " + done + " / " + total, done, total); }, nums, 0);
                 var byNum = new Dictionary<string, PieceRow>(StringComparer.OrdinalIgnoreCase);
                 foreach (PieceRow p in fresh) if (p.Kind == "facture" && !byNum.ContainsKey(p.Num)) byNum[p.Num] = p;
                 log("Marquage en soldé : " + todo.Count + " facture(s) à solder, mode de paiement " + mode + ".");
@@ -4017,7 +4960,7 @@ namespace SageBridge
                 // Vérification : le statut Sage doit être « Soldé ».
                 Step("Vérification dans Sage…", todo.Count, todo.Count);
                 var after = new Dictionary<string, PieceRow>(StringComparer.OrdinalIgnoreCase);
-                foreach (PieceRow p in sage.ListPieces(null)) if (p.Kind == "facture" && !after.ContainsKey(p.Num)) after[p.Num] = p;
+                foreach (PieceRow p in sage.ListPiecesNonSoldees(null, nums, 0)) if (p.Kind == "facture" && !after.ContainsKey(p.Num)) after[p.Num] = p;
                 int notSolde = 0;
                 foreach (ReportLine l in todo)
                 {
@@ -4703,6 +5646,261 @@ namespace SageBridge
                 });
             }) { IsBackground = true };
             th.Start();
+        }
+    }
+
+    // Fichier CSV d'import EMEBI (expédition) : même format que l'export DEB de référence (21 colonnes, « ; »,
+    // une ligne d'en-tête, Windows-1252). Mappage DEBWEB2 « EMEBI » créé le 25/11/2026 : NC8 12, NGP9 13, pays 7,
+    // valeur 15, régime 10, masse 14, unités suppl. 16, nature 8, transport 6, département 5, origine 17,
+    // TVA partenaire 18, référence interne 20.
+    static class EmebiFile
+    {
+        public const string Header = "Code flux;Numéro de déclaration;Numéro de ligne;Numéro TVA;Département;Mode de transport à la frontière;" +
+            "Pays de prov./dest.;Nature de la transaction;Valeur fiscale;Régime;Niveau d'obligations;Nomenclature;" +
+            "Développement statistique national NGP;Masse nette;Valeur statistique de l'article;Unités supplémentaires;" +
+            "Pays d'origine à l'introduction ou de destination finale à l'expédition;Code TVA du partenaire étranger;" +
+            "Code complémentaire pour les assujetis français pluriactifs ou PMNA;Réference interne;Période de référence";
+
+        // Valeur en euros arrondie à l'unité ; masse en kg sans décimale, 0 si moins de 1 kg (notice DEBWEB2).
+        public static long Valeur(EmebiLine l) { return (long)Math.Round(l.Valeur, MidpointRounding.AwayFromZero); }
+        public static long Masse(EmebiLine l) { return l.Masse < 1 ? 0 : (long)Math.Round(l.Masse, MidpointRounding.AwayFromZero); }
+        public static string PaysCsv(string iso2) { return iso2 == "EL" ? "GR" : iso2; }
+
+        static string Clean(string s) { return (s ?? "").Replace(";", " ").Replace("\r", " ").Replace("\n", " ").Trim(); }
+
+        public static string Build(List<EmebiLine> lines, Settings s, int year, int month)
+        {
+            var sb = new StringBuilder();
+            sb.Append(Header).Append("\r\n");
+            int n = 0;
+            foreach (EmebiLine l in lines)
+            {
+                n++;
+                string[] c = {
+                    "2", "1", n.ToString(CultureInfo.InvariantCulture), Norm.Digits(s.EmebiTva), Clean(s.EmebiDept), Clean(l.Transport),
+                    PaysCsv(l.Pays), Clean(l.Nature), "", Clean(l.Regime), "1", l.Sh, "",
+                    Masse(l).ToString(CultureInfo.InvariantCulture), Valeur(l).ToString(CultureInfo.InvariantCulture), "",
+                    Norm.Digits(s.EmebiOrigine), Norm.Digits(l.Tva), "", Clean(l.Num),
+                    month.ToString("00") + year.ToString(CultureInfo.InvariantCulture)
+                };
+                sb.Append(string.Join(";", c)).Append("\r\n");
+            }
+            return sb.ToString();
+        }
+
+        // État récapitulatif TVA au format du mappage DEBWEB2 « ERTVA » de Boris (régime ; valeur ; N° TVA client, une
+        // ligne d'en-tête) : une ligne par pièce. Facture → régime 21 ; avoir → régime 25 (régularisation commerciale,
+        // minoration de valeur), que le pré-remplissage du portail (régime 21 seulement) ne reprend pas.
+        public static string BuildErtva(List<EmebiLine> lines)
+        {
+            var sums = new Dictionary<string, double>();
+            var first = new Dictionary<string, EmebiLine>();
+            var order = new List<string>();
+            foreach (EmebiLine l in lines)
+            {
+                if (!sums.ContainsKey(l.Num)) { sums[l.Num] = 0; first[l.Num] = l; order.Add(l.Num); }
+                sums[l.Num] += l.Valeur;
+            }
+            var sb = new StringBuilder("Régime;Valeur;Numéro TVA\r\n");
+            foreach (string num in order)
+            {
+                EmebiLine l = first[num];
+                long v = (long)Math.Round(sums[num], MidpointRounding.AwayFromZero);
+                sb.Append(l.Kind == "avoir" ? "25" : "21").Append(';').Append(v.ToString(CultureInfo.InvariantCulture)).Append(';').Append(Norm.Digits(l.Tva)).Append("\r\n");
+            }
+            return sb.ToString();
+        }
+    }
+
+    class EmebiForm : Form
+    {
+        readonly Settings cfg;
+        readonly SageWorker sage;
+        readonly Action<string> log;
+        readonly ComboBox cboMonth;
+        readonly NumericUpDown numYear;
+        readonly TextBox txtTva, txtDept, txtOrig, txtRegFac, txtNatFac, txtRegAvo, txtNatAvo, txtTransp;
+        readonly CheckBox chkPort;
+        readonly Button btnSearch, btnSave, btnClose;
+        readonly Label lblStep, lblSummary;
+        readonly ListView list;
+        EmebiResult result;
+        int curYear, curMonth;
+        volatile bool closing;
+
+        public EmebiForm(Settings settings, SageWorker worker, Action<string> logger)
+        {
+            cfg = settings; sage = worker; log = logger;
+            Text = "Déclaration EMEBI (expéditions vers l'UE)";
+            Font = new Font("Segoe UI", 9.5f);
+            Icon = Program.AppIcon;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            MinimizeBox = false;
+            Size = new Size(Ui2.Px(1180), Ui2.Px(660));
+
+            var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(Ui2.Px(10)) };
+            var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Ui2.Px(120) };
+            cboMonth.Items.AddRange(RecapFolders.Mois);
+            DateTime prev = DateTime.Today.AddMonths(-1);   // on déclare le mois précédent
+            cboMonth.SelectedIndex = prev.Month - 1;
+            numYear = new NumericUpDown { Minimum = 2000, Maximum = 2100, Value = prev.Year, Width = Ui2.Px(70) };
+            btnSearch = new Button { Text = "Rechercher", AutoSize = true, Margin = new Padding(Ui2.Px(14), 0, 0, 0) };
+            btnSearch.Click += delegate { Search(); };
+            row1.Controls.Add(new Label { Text = "Mois :", AutoSize = true, Margin = new Padding(0, Ui2.Px(6), Ui2.Px(4), 0) });
+            row1.Controls.Add(cboMonth);
+            row1.Controls.Add(new Label { Text = "Année :", AutoSize = true, Margin = new Padding(Ui2.Px(12), Ui2.Px(6), Ui2.Px(4), 0) });
+            row1.Controls.Add(numYear);
+            row1.Controls.Add(btnSearch);
+
+            var row2 = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, Ui2.Px(8), 0, 0), MaximumSize = new Size(Ui2.Px(1150), 0) };
+            txtTva = Field(row2, "Votre N° TVA :", cfg.EmebiTva, 130);
+            txtDept = Field(row2, "Département :", cfg.EmebiDept, 35);
+            txtOrig = Field(row2, "Pays d'origine :", cfg.EmebiOrigine, 35);
+            txtTransp = Field(row2, "Transport :", cfg.EmebiTransport, 30);
+            txtRegFac = Field(row2, "Facture : régime", cfg.EmebiRegFac, 30);
+            txtNatFac = Field(row2, "nature", cfg.EmebiNatFac, 30);
+            txtRegAvo = Field(row2, "Avoir : régime", cfg.EmebiRegAvo, 30);
+            txtNatAvo = Field(row2, "nature", cfg.EmebiNatAvo, 30);
+            chkPort = new CheckBox { Text = "Frais de port inclus dans la valeur", AutoSize = true, Checked = cfg.EmebiPortDansValeur, Margin = new Padding(Ui2.Px(10), Ui2.Px(5), 0, 0) };
+            row2.Controls.Add(chkPort);
+
+            var help = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, Ui2.Px(6), 3, 0), MaximumSize = new Size(Ui2.Px(1150), 0),
+                Text = "Factures et avoirs validés livrés dans un autre pays de l'UE. Code SH : « SH:71171900 » dans les Observations de l'article ; " +
+                       "masse : poids unitaire net de l'article. Transport 3 = route, 4 = air, 5 = envoi postal. Import sur douane.gouv.fr avec le mappage « EMEBI »." };
+            lblStep = new Label { AutoSize = true, Text = "Choisissez le mois puis « Rechercher ».", Margin = new Padding(3, Ui2.Px(8), 3, Ui2.Px(4)) };
+            top.Controls.Add(row1); top.Controls.Add(row2); top.Controls.Add(help); top.Controls.Add(lblStep);
+
+            list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
+            string[] cols = { "Pièce", "Type", "Date", "Client", "Pays", "N° TVA client", "Code SH", "Valeur €", "Masse kg", "Rég.", "Nat.", "À vérifier" };
+            int[] widths = { 95, 60, 80, 190, 45, 135, 80, 70, 70, 40, 40, 330 };
+            for (int i = 0; i < cols.Length; i++) list.Columns.Add(cols[i], Ui2.Px(widths[i]));
+
+            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(Ui2.Px(8)) };
+            btnClose = new Button { Text = "Fermer", AutoSize = true };
+            btnClose.Click += delegate { Close(); };
+            btnSave = new Button { Text = "Enregistrer le fichier d'import…", AutoSize = true, Enabled = false, Font = new Font("Segoe UI Semibold", 9.5f) };
+            btnSave.Click += delegate { SaveFile(); };
+            lblSummary = new Label { AutoSize = true, Margin = new Padding(3, Ui2.Px(7), Ui2.Px(20), 3) };
+            bottom.Controls.Add(btnClose); bottom.Controls.Add(btnSave); bottom.Controls.Add(lblSummary);
+
+            Controls.Add(list); Controls.Add(top); Controls.Add(bottom);
+            AcceptButton = btnSearch;
+            FormClosing += delegate { closing = true; SaveChoices(); };
+        }
+
+        static TextBox Field(FlowLayoutPanel p, string label, string value, int width)
+        {
+            p.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(Ui2.Px(8), Ui2.Px(6), Ui2.Px(3), 0) });
+            var t = new TextBox { Text = value, Width = Ui2.Px(width) };
+            p.Controls.Add(t);
+            return t;
+        }
+
+        void SaveChoices()
+        {
+            cfg.EmebiTva = Norm.Digits(txtTva.Text);
+            cfg.EmebiDept = txtDept.Text.Trim();
+            cfg.EmebiOrigine = Norm.Digits(txtOrig.Text);
+            cfg.EmebiTransport = txtTransp.Text.Trim();
+            cfg.EmebiRegFac = txtRegFac.Text.Trim(); cfg.EmebiNatFac = txtNatFac.Text.Trim();
+            cfg.EmebiRegAvo = txtRegAvo.Text.Trim(); cfg.EmebiNatAvo = txtNatAvo.Text.Trim();
+            cfg.EmebiPortDansValeur = chkPort.Checked;
+            try { cfg.Save(); } catch { }
+        }
+
+        void Ui(Action a)
+        {
+            if (IsDisposed || closing) return;
+            try { BeginInvoke(a); } catch { }
+        }
+
+        void Search()
+        {
+            SaveChoices();
+            curYear = (int)numYear.Value; curMonth = cboMonth.SelectedIndex + 1;
+            list.Items.Clear(); result = null; btnSave.Enabled = false; btnSearch.Enabled = false; lblSummary.Text = "";
+            lblStep.Text = "Lecture des factures et avoirs de " + RecapFolders.Mois[curMonth - 1].ToLowerInvariant() + " " + curYear + " dans Sage…";
+            Settings snap = cfg;
+            var th = new Thread(delegate()
+            {
+                try
+                {
+                    EmebiResult r = sage.EmebiMonth(curYear, curMonth, snap);
+                    Ui(delegate { ShowResult(r); btnSearch.Enabled = true; });
+                }
+                catch (Exception e)
+                {
+                    log("EMEBI : " + e.Message);
+                    Ui(delegate { lblStep.Text = "Erreur : " + e.Message; btnSearch.Enabled = true; });
+                }
+            }) { IsBackground = true };
+            th.Start();
+        }
+
+        void ShowResult(EmebiResult r)
+        {
+            result = r;
+            var fr = CultureInfo.GetCultureInfo("fr-FR");
+            int warn = 0; long total = 0;
+            var pieces = new HashSet<string>();
+            foreach (EmebiLine l in r.Lines)
+            {
+                pieces.Add(l.Num);
+                total += l.Kind == "avoir" ? 0 : EmebiFile.Valeur(l);
+                var it = new ListViewItem(new[] { l.Num, l.Kind == "avoir" ? "Avoir" : "Facture", l.Date.ToString("dd/MM/yyyy"), l.Nom, l.Pays, l.Tva,
+                    l.Sh, EmebiFile.Valeur(l).ToString("N0", fr), EmebiFile.Masse(l).ToString(fr) + "  (" + l.Masse.ToString("0.###", fr) + ")",
+                    l.Regime, l.Nature, string.Join(" ; ", l.Alertes.ToArray()) });
+                if (l.Alertes.Count > 0) { it.ForeColor = Color.Firebrick; warn++; }
+                else if (l.Kind == "avoir") it.ForeColor = Color.DarkOrange;
+                list.Items.Add(it);
+            }
+            foreach (string n in r.Notes)
+            {
+                var it = new ListViewItem(new[] { "", "", "", "", "", "", "", "", "", "", "", n }) { ForeColor = Color.DimGray };
+                list.Items.Add(it);
+            }
+            lblStep.Text = r.Lines.Count == 0 ? "Aucune facture ni avoir validé livré dans l'UE ce mois-ci : rien à déclarer (ou « mois sans réponse » si la douane vous l'a demandé)."
+                : pieces.Count + " pièce(s), " + r.Lines.Count + " ligne(s) à déclarer. Masse : kg déclarés (poids calculé entre parenthèses).";
+            lblSummary.Text = r.Lines.Count == 0 ? "" : "Ventes : " + total.ToString("N0", fr) + " €" + (warn > 0 ? "   —   " + warn + " ligne(s) à vérifier (en rouge)" : "   —   aucune anomalie");
+            lblSummary.ForeColor = warn > 0 ? Color.Firebrick : Color.DarkGreen;
+            btnSave.Enabled = r.Lines.Count > 0;
+        }
+
+        void SaveFile()
+        {
+            if (result == null || result.Lines.Count == 0) return;
+            SaveChoices();
+            if (Norm.Digits(cfg.EmebiTva).Length < 4)
+            {
+                MessageBox.Show(this, "Indiquez votre N° TVA intracommunautaire (FR…) dans « Votre N° TVA ».", "SageBridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                txtTva.Focus(); return;
+            }
+            int warn = 0;
+            foreach (EmebiLine l in result.Lines) if (l.Alertes.Count > 0) warn++;
+            if (warn > 0 && MessageBox.Show(this, warn + " ligne(s) sont à vérifier (en rouge). Le portail des douanes les signalera à l'import ; vous pourrez les corriger en ligne, " +
+                "ou corriger d'abord la fiche dans Sage puis « Rechercher » à nouveau.\n\nEnregistrer quand même le fichier ?",
+                "Déclaration EMEBI", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            using (var dlg = new SaveFileDialog { Filter = "Fichier CSV (*.csv)|*.csv", FileName = "EMEBI_" + curYear + "-" + curMonth.ToString("00") + ".csv", OverwritePrompt = true })
+            {
+                string dir = cfg.EmebiDir;
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                dlg.InitialDirectory = dir;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                File.WriteAllText(dlg.FileName, EmebiFile.Build(result.Lines, cfg, curYear, curMonth), Encoding.GetEncoding(1252));
+                string dirOut = Path.GetDirectoryName(dlg.FileName);
+                string ertva = Path.Combine(dirOut, "ERTVA_" + curYear + "-" + curMonth.ToString("00") + ".csv");
+                File.WriteAllText(ertva, EmebiFile.BuildErtva(result.Lines), Encoding.GetEncoding(1252));
+                cfg.EmebiDir = dirOut;
+                try { cfg.Save(); } catch { }
+                log("Fichiers EMEBI " + curMonth.ToString("00") + "/" + curYear + " enregistrés : " + dlg.FileName + " (" + result.Lines.Count + " ligne(s)) et " + ertva + ".");
+                MessageBox.Show(this, "Deux fichiers enregistrés :\n\n1. " + dlg.FileName + "\n    → réponse statistique EMEBI : mappage « EMEBI », flux Expédition.\n\n" +
+                    "2. " + ertva + "\n    → état récapitulatif TVA : mappage « ERTVA » (factures en régime 21, avoirs en régime 25).\n\n" +
+                    "Sur douane.gouv.fr > DEB > « Importer vos fichiers de déclarations (Mappage) », période " + curMonth.ToString("00") + "/" + curYear + ".",
+                    "Déclaration EMEBI", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                try { Process.Start("explorer.exe", "/select,\"" + dlg.FileName + "\""); } catch { }
+            }
         }
     }
 
